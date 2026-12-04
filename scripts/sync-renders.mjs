@@ -18,9 +18,15 @@ export async function syncRenders({
   await mkdir(dirname(manifestPath), { recursive: true });
   const manifest = {};
   for (const filename of filenames) {
-    let valid;
+    const target = join(destination, filename);
+    let staged = false;
+    let valid = false;
     try {
-      const bytes = await readFile(join(source, filename));
+      const bytes = await readFile(join(source, filename)).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        staged = true;
+        return readFile(target);
+      });
       const image = sharp(bytes, { failOn: 'warning', limitInputPixels: 16_777_216 });
       const { format, width, height, pages } = await image.metadata();
       const [expectedWidth, expectedHeight] = filename === 'can-trio-hero.png' ? [1600, 1200] : [1024, 1024];
@@ -28,14 +34,14 @@ export async function syncRenders({
         throw new Error(`Expected a single-frame ${expectedWidth}x${expectedHeight} PNG`);
       }
       await image.raw().toBuffer();
-      valid = bytes;
+      valid = true;
+      if (!staged) await writeFile(target, bytes);
     } catch (error) {
+      if (valid) throw error;
       if (error.code !== 'ENOENT') console.warn(`Render rejected: ${filename} (${error.message})`);
     }
-    const target = join(destination, filename);
-    if (valid) await writeFile(target, valid);
-    else await unlink(target).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    manifest[filename] = Boolean(valid);
+    if (!valid) await unlink(target).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    manifest[filename] = valid;
   }
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
